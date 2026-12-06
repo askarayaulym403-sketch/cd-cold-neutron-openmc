@@ -1,108 +1,127 @@
-# Суық нейтронның Де-Бройль толқын ұзындығы және OpenMC моделі
+import os
+import numpy as np
+import matplotlib.pyplot as plt
+import openmc
 
-## Есеп шарты
-Де-Бройль толқын ұзындығы $\lambda = 0{,}50\text{ нм}$ ($5{,}0 \times 10^{-10}\text{ м}$) болатын суық нейтронның жылдамдығын және кинетикалық энергиясын ($\text{Дж}$ және $\text{мэВ}$) табу және OpenMC жүйесінде модельдеу.
+# ==========================================
+# 1. АНАЛИТИКАЛЫҚ ЕСЕПТЕУЛЕР
+# ==========================================
+h = 6.62607015e-34      # Планк тұрақтысы (Дж*с)
+m_n = 1.674927498e-27   # Нейтрон массасы (кг)
+eV = 1.602176634e-19    # 1 эВ (Дж)
+lam_target = 0.50e-9    # Толқын ұзындығы: 0.50 нм (м)
 
-## Шығару жолы
+v_target = h / (m_n * lam_target)
+E_joule = 0.5 * m_n * (v_target ** 2)
+E_eV = E_joule / eV
+E_meV = E_eV * 1e3
 
-**Берілгені:**
-* $\lambda = 0{,}50\text{ нм} = 5{,}0 \times 10^{-10}\text{ м}$
-* $h = 6{,}626 \times 10^{-34}\text{ Дж}\cdot\text{с}$
-* $m_n = 1{,}675 \times 10^{-27}\text{ кг}$
-* $1\text{ мэВ} = 1{,}602 \times 10^{-22}\text{ Дж}$
+print(f"λ = {lam_target*1e9:.2f} нм")
+print(f"v = {v_target:.2f} м/с")
+print(f"E = {E_joule:.4e} Дж")
+print(f"E = {E_meV:.3f} мэВ ({E_eV:.6f} эВ)")
 
-**1. Жылдамдықты табу:**
-$$v = \frac{h}{m_n \lambda} = \frac{6{,}626 \times 10^{-34}}{1{,}675 \times 10^{-27} \times 5{,}0 \times 10^{-10}} \approx 791{,}2\text{ м/с}$$
+# ==========================================
+# 2. OPENMC МОДЕЛІ
+# ==========================================
+cold_moderator = openmc.Material(name="Liquid Hydrogen Moderator")
+cold_moderator.add_nuclide("H1", 1.0)
+cold_moderator.set_density("g/cm3", 0.0708)
+cold_moderator.temperature = 20.0
 
-**2. Кинетикалық энергияны табу:**
-$$E_k = \frac{m_n v^2}{2} = \frac{1{,}675 \times 10^{-27} \times (791{,}2)^2}{2} \approx 5{,}24 \times 10^{-22}\text{ Дж}$$
+materials = openmc.Materials([cold_moderator])
+materials.export_to_xml()
 
-$$E_k(\text{мэВ}) = \frac{5{,}24 \times 10^{-22}}{1{,}602 \times 10^{-22}} \approx 3{,}273\text{ мэВ} \quad (3{,}273 \times 10^{-3}\text{ эВ})$$
+sphere = openmc.Sphere(r=10.0, boundary_type="vacuum")
+cell = openmc.Cell(name="Cold_Neutron_Chamber", fill=cold_moderator, region=-sphere)
+geometry = openmc.Geometry([cell])
+geometry.export_to_xml()
 
-## Жауабы
-* **Жылдамдығы:** $v \approx 791{,}2\text{ м/с}$
-* **Кинетикалық энергиясы:** $E_k \approx 5{,}24 \times 10^{-22}\text{ Дж} \approx 3{,}273\text{ мэВ}$
+source = openmc.IndependentSource()
+source.space = openmc.stats.Point((0.0, 0.0, 0.0))
+source.angle = openmc.stats.Isotropic()
+source.energy = openmc.stats.Discrete([E_eV], [1.0])
 
-## Графиктер
-![Нейтрон жылдамдығы мен энергиясының графиктері](images/neutron_plots.png)
+settings = openmc.Settings()
+settings.run_mode = "fixed source"
+settings.particles = 10000
+settings.batches = 20
+settings.source = source
+settings.export_to_xml()
 
-## Іске қосу
-```bash
-pip install -r requirements.txt
-python cold_neutron_sim.py
+energy_bins = np.logspace(-4, -1, 100)
+tally = openmc.Tally(name="cold_neutron_flux")
+tally.filters = [openmc.EnergyFilter(energy_bins)]
+tally.scores = ["flux"]
+tallies = openmc.Tallies([tally])
+tallies.export_to_xml()
 
-Есептің коды мен мәтіні **GitHub Codespaces** ішіндегі файлдарға жазылады — яғни қазір ашық тұрған терезедегі **Диспетчер** (сол жақ панель) арқылы:
+if "OPENMC_CROSS_SECTIONS" in os.environ:
+    openmc.run(output=False)
+    print("OpenMC симуляциясы аяқталды.")
+else:
+    print("OPENMC_CROSS_SECTIONS табылмады — тек XML модельдері мен график жасалды.")
 
-1. **Есептің коды мен OpenMC моделі (`cold_neutron_sim.py`):**
-* Сол жақ **Диспетчерден** `cold_neutron_sim.py` файлын басып ашыңыз.
+# ==========================================
+# 3. ГРАФИКТІ САҚТАУ
+# ==========================================
+os.makedirs("images", exist_ok=True)
 
+lam_range = np.linspace(0.1e-9, 1.5e-9, 500)
+v_range = h / (m_n * lam_range)
+E_meV_range = (0.5 * m_n * v_range**2) / eV * 1e3
 
-* Ішіндегі мәтінді өшіріп (немесе толық ауыстырып), алдыңғы хабарламадағы `cold_neutron_sim.py` кодын қойыңыз да, `Ctrl + S` арқылы сақтаңыз.
-* Осы файлдың ішінде:
-* $\lambda = 0{,}50\text{ нм}$ үшін жылдамдық ($v \approx 791{,}2\text{ м/с}$) пен энергия ($E_k \approx 5{,}24 \times 10^{-22}\text{ Дж} \approx 3{,}273\text{ мэВ}$) есептеледі;
-* OpenMC сфералық суық баяулатқыш моделі құрылады;
-* `images/neutron_plots.png` графигі сақталады.
+fig, axs = plt.subplots(1, 2, figsize=(13, 5))
 
+axs[0].plot(
+    lam_range * 1e9,
+    v_range,
+    color="#1f77b4",
+    lw=2.5,
+    label=r"$v(\lambda) = \frac{h}{m_n \lambda}$",
+)
+axs[0].scatter([lam_target * 1e9], [v_target], color="red", zorder=5, s=70)
+axs[0].axvline(lam_target * 1e9, color="red", linestyle="--", alpha=0.6)
+axs[0].axhline(v_target, color="red", linestyle="--", alpha=0.6)
+axs[0].annotate(
+    f"λ = 0.50 нм\nv = {v_target:.1f} м/с",
+    xy=(0.50, v_target),
+    xytext=(0.65, v_target + 800),
+    arrowprops=dict(facecolor="black", shrink=0.05, width=1, headwidth=6),
+    fontsize=10,
+    fontweight="bold",
+)
+axs[0].set_title("Нейтрон жылдамдығының толқын ұзындығына тәуелділігі")
+axs[0].set_xlabel("Толқын ұзындығы, λ (нм)")
+axs[0].set_ylabel("Жылдамдық, v (м/с)")
+axs[0].grid(True, linestyle=":", alpha=0.7)
+axs[0].legend()
 
+axs[1].plot(
+    lam_range * 1e9,
+    E_meV_range,
+    color="#2ca02c",
+    lw=2.5,
+    label=r"$E_k(\lambda) = \frac{h^2}{2 m_n \lambda^2}$",
+)
+axs[1].scatter([lam_target * 1e9], [E_meV], color="red", zorder=5, s=70)
+axs[1].axvline(lam_target * 1e9, color="red", linestyle="--", alpha=0.6)
+axs[1].axhline(E_meV, color="red", linestyle="--", alpha=0.6)
+axs[1].annotate(
+    f"λ = 0.50 нм\nE = {E_meV:.2f} мэВ",
+    xy=(0.50, E_meV),
+    xytext=(0.65, E_meV + 15),
+    arrowprops=dict(facecolor="black", shrink=0.05, width=1, headwidth=6),
+    fontsize=10,
+    fontweight="bold",
+)
+axs[1].set_title("Кинетикалық энергияның толқын ұзындығына тәуелділігі")
+axs[1].set_xlabel("Толқын ұзындығы, λ (нм)")
+axs[1].set_ylabel("Кинетикалық энергия, E (мэВ)")
+axs[1].set_ylim(0, 50)
+axs[1].grid(True, linestyle=":", alpha=0.7)
+axs[1].legend()
 
-
-2. **Есептің шығару жолы мен жауабы (`README.md`):**
-* Жоғарғы редакторда қазір ашық тұрған `README.md` файлына жазасыз.
-
-
-* Мұнда есептің шартын, формулаларын, шығару жолын, жауабын және графикті орналастырасыз. Төмендегі дайын мәтінді сол `README.md` ішіне қойып, `Ctrl + S` басыңыз:
-
-
-
-```markdown
-# Суық нейтронның Де-Бройль толқын ұзындығы және OpenMC моделі
-
-## Есеп шарты
-Де-Бройль толқын ұзындығы $\lambda = 0{,}50\text{ нм}$ ($5{,}0 \times 10^{-10}\text{ м}$) болатын суық нейтронның жылдамдығын және кинетикалық энергиясын ($\text{Дж}$ және $\text{мэВ}$) табу және OpenMC жүйесінде модельдеу.
-
-## Шығару жолы
-
-**Берілгені:**
-* $\lambda = 0{,}50\text{ нм} = 5{,}0 \times 10^{-10}\text{ м}$
-* $h = 6{,}626 \times 10^{-34}\text{ Дж}\cdot\text{с}$
-* $m_n = 1{,}675 \times 10^{-27}\text{ кг}$
-* $1\text{ мэВ} = 1{,}602 \times 10^{-22}\text{ Дж}$
-
-**1. Жылдамдықты табу:**
-$$v = \frac{h}{m_n \lambda} = \frac{6{,}626 \times 10^{-34}}{1{,}675 \times 10^{-27} \times 5{,}0 \times 10^{-10}} \approx 791{,}2\text{ м/с}$$
-
-**2. Кинетикалық энергияны табу:**
-$$E_k = \frac{m_n v^2}{2} = \frac{1{,}675 \times 10^{-27} \times (791{,}2)^2}{2} \approx 5{,}24 \times 10^{-22}\text{ Дж}$$
-
-$$E_k(\text{мэВ}) = \frac{5{,}24 \times 10^{-22}}{1{,}602 \times 10^{-22}} \approx 3{,}273\text{ мэВ} \quad (3{,}273 \times 10^{-3}\text{ эВ})$$
-
-## Жауабы
-* **Жылдамдығы:** $v \approx 791{,}2\text{ м/с}$
-* **Кинетикалық энергиясы:** $E_k \approx 5{,}24 \times 10^{-22}\text{ Дж} \approx 3{,}273\text{ мэВ}$
-
-## Графиктер
-![Нейтрон жылдамдығы мен энергиясының графиктері](images/neutron_plots.png)
-
-## Іске қосу
-```bash
-pip install -r requirements.txt
-python cold_neutron_sim.py
-
-```
-
-```
-
-3. **Қорытынды қадам:**
-   * Екі файлды да (`cold_neutron_sim.py` және `README.md`) сақтап болған соң, төменгі **Терминал** терезесіне[cite: 3] мына пәрмендерді теріңіз:
-     ```bash
-     python cold_neutron_sim.py
-     git add .
-     git commit -m "Add cold neutron solution, plot, and OpenMC model"
-     git pull --rebase origin main
-     git push -u origin main
-     ```
-   * Осыдан кейін GitHub-тағы репозиторий бетін жаңартсаңыз, есептің шығару жолы, графигі және OpenMC коды толық көрінеді.
-
-<FollowUp label="Since you're working on OpenMC neutron simulations and GitHub repositories, I can share a short OpenMC modeling tip or checklist every Sunday at 6 PM to help you stay consistent. Would you like me to schedule that?" query="Yes, schedule a short OpenMC modeling tip or checklist every Sunday at 6 PM."/>
-
-```
+plt.tight_layout()
+plt.savefig("images/neutron_plots.png", dpi=300)
+print("График images/neutron_plots.png файлына сақталды.")
